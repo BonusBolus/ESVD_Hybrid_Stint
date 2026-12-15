@@ -14,6 +14,7 @@ g = 9.81 #gravitational constant
 c_d = 0.9 #drag coefficient
 rho = 1.2 #density of air
 c_rr = 0.015 #rolling resistance coefficient (assumed, check tyres)
+
 ### ----------- Stint variables ----------- ###
 
 weight_empty = 300 #kg
@@ -106,6 +107,42 @@ def calc_power_for_acceleration(v_max, t_target, m, v_rm, A):
     #Find where tf(P) - t_target = 0 is true, from smallest possible power, to very high power
     return brentq(lambda P: calc_t_f(P, v_max, m, v_rm, A) - t_target, P_min, 1e7)
 
+
+### ----------- Determine i for gradability ----------- ###
+def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_base_m, P_m):
+    #grade in percent = a max
+    sin_th = grade_pct / np.sqrt(100**2 + grade_pct**2)
+    F_grade = m * g * sin_th
+    
+    #Total traction force needed 
+    F_TR = F_grade + F_RL(v_incline, m, A)
+    
+    #Required wheel torque and minimum gear ratio
+    r_wheel = wheel_d / 2
+    T_TR = F_TR * r_wheel
+    i_min = T_TR / T_m
+    
+    #Checks wheteher v_incline is still in the correct region
+    v_rm_at_i = (w_base_m * r_wheel) / i_min
+    in_const_torque = v_incline <= v_rm_at_i
+    
+    #If v_incline exceeds v_rm_at_i then the motor is in the correct region
+    #Which does not depend on gear ratio i then the mootor power P_m must simply be >= F_TR * v_incline
+    i_min_power = (F_TR * v_incline) / P_m 
+    i_req = i_min if in_const_torque else max(i_min, i_min_power)
+    
+    return {
+        "F_grade": F_grade,
+        "F_TR": F_TR,
+        "T_TR": T_TR,
+        "i_min_torque": i_min,
+        "i_min_power": i_min_power,
+        "i_req": i_req,
+        "v_rm_at_i": v_rm_at_i,
+        "in_const_torque": in_const_torque
+        }
+    
+
 ##########################################################################
 ###                   Results                                          ###
 ##########################################################################
@@ -142,6 +179,46 @@ def print_results(P_m, v_max, t_target, m, v_rm, A):
     print(line)
 
     assert abs(calc_t_f(P_req, v_max, m, v_rm, A) - t_target) < 1e-6
+    
+    
+### ----------- Results Table Determine i for gradability ----------- ###
+def print_gradability_results(grade_pct, v_incline, m, A, T_m=T_rated, P_m=P_rated, w_base_m=w_base, wheel_d=wheel_d):
+    res = calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, T_m, P_m, w_base_m, wheel_d)
+    r_wheel = wheel_d / 2.0
+
+    # Validate initial acceleration a_0 (slide 20 style) using full motor torque * i_req at v = 0
+    F_trac_0 = (T_m * res["i_req"]) / r_wheel
+    a_0 = (F_trac_0 - F_RL(0.0, m, A)) / m
+
+    # Validate required power at steady incline speed v_incline
+    P_incline_req = res["F_TR"] * v_incline
+    power_ok = P_incline_req <= P_m
+
+    rows = [
+        ("Incline",    "Target grade",            f"{grade_pct:.2f}",          "%"),
+        ("",           "Target incline speed",    f"{v_incline:.2f}",         "m/s"),
+        ("",           "Gravity force F_grade",   f"{res['F_grade']:.1f}",    "N"),
+        ("",           "Total force F_TR",        f"{res['F_TR']:.1f}",       "N"),
+        ("",           "Required torque T_TR",    f"{res['T_TR']:.1f}",       "Nm"),
+        ("Gear Ratio", "Min i (torque limit)",    f"{res['i_min_torque']:.2f}","-"),
+        ("",           "Min i (power limit)",     f"{res['i_min_power']:.2f}", "-"),
+        ("",           "Required min gear i_req", f"{res['i_req']:.2f}",        "-"),
+        ("",           "Base speed at i_min",     f"{res['v_rm_at_i']:.2f}",  "m/s"),
+        ("",           "Constant torque at v_inc","YES" if res["in_const_torque"] else "NO", ""),
+        ("Validation", "Initial accel a_0",       f"{a_0:.2f}",                "m/s^2"),
+        ("",           "Power needed on slope",   f"{P_incline_req/1e3:.2f}",  "kW"),
+        ("",           "Meets P_rated limit",     "YES" if power_ok else "NO",  ""),
+    ]
+
+    line = "+" + "-" * 13 + "+" + "-" * 26 + "+" + "-" * 16 + "+" + "-" * 6 + "+"
+    print(line)
+    print(f"| {'Group':<11} | {'Quantity':<24} | {'Value':>14} | {'Unit':<4} |")
+    print(line.replace("-", "="))
+    for group, name, value, unit in rows:
+        if group and group != "Incline":
+            print(line)
+        print(f"| {group:<11} | {name:<24} | {value:>14} | {unit:<4} |")
+    print(line)
 
 ### ----------- Plot: v(t) and a(t) ----------- ###
 
@@ -262,3 +339,4 @@ def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
 plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
 print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A)
 compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
+print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A)
