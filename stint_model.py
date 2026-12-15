@@ -109,7 +109,7 @@ def calc_power_for_acceleration(v_max, t_target, m, v_rm, A):
 
 
 ### ----------- Determine i for gradability ----------- ###
-def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_base_m, P_m):
+def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_base_m):
     #grade in percent = a max
     sin_th = grade_pct / np.sqrt(100**2 + grade_pct**2)
     F_grade = m * g * sin_th
@@ -182,8 +182,8 @@ def print_results(P_m, v_max, t_target, m, v_rm, A):
     
     
 ### ----------- Results Table Determine i for gradability ----------- ###
-def print_gradability_results(grade_pct, v_incline, m, A, T_m=T_rated, P_m=P_rated, w_base_m=w_base, wheel_d=wheel_d):
-    res = calc_gear_ratio_for_gradability(grade_pct=grade_pct, v_incline=v_incline, m=m, A=A,wheel_d=wheel_d, T_m=T_m, w_base_m=w_base_m, P_m=P_m)
+def print_gradability_results(grade_pct, v_incline, m, A, T_m, P_m, w_base_m, wheel_d):
+    res = calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_base_m)
     r_wheel = wheel_d / 2.0
 
     # Validate initial acceleration a_0 (slide 20 style) using full motor torque * i_req at v = 0
@@ -338,4 +338,4 @@ def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
 plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
 print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A)
 compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
-print_gradability_results(grade_pct=max_incline_req, v_incline=max_incline_speed_req, m=weight_full, A=A)
+print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A, T_rated, P_rated, w_base, wheel_d)
