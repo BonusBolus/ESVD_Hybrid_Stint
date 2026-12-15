@@ -126,17 +126,17 @@ def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_
     v_rm_at_i = (w_base_m * r_wheel) / i_min
     in_const_torque = v_incline <= v_rm_at_i
     
-    #If v_incline exceeds v_rm_at_i then the motor is in the correct region
-    #Which does not depend on gear ratio i then the mootor power P_m must simply be >= F_TR * v_incline
-    i_min_power = (F_TR * v_incline) / P_m 
-    i_req = i_min if in_const_torque else max(i_min, i_min_power)
+   # If v_incline exceeds v_rm_at_i, motor is in the correct region,
+    # which does not depend on gear ratio i but the motor power P_m must be >= F_TR * v_incline
+    P_incline_req = F_TR * v_incline
+    i_req = i_min
     
     return {
         "F_grade": F_grade,
         "F_TR": F_TR,
         "T_TR": T_TR,
         "i_min_torque": i_min,
-        "i_min_power": i_min_power,
+        "P_incline_req": P_incline_req,
         "i_req": i_req,
         "v_rm_at_i": v_rm_at_i,
         "in_const_torque": in_const_torque
@@ -183,7 +183,7 @@ def print_results(P_m, v_max, t_target, m, v_rm, A):
     
 ### ----------- Results Table Determine i for gradability ----------- ###
 def print_gradability_results(grade_pct, v_incline, m, A, T_m=T_rated, P_m=P_rated, w_base_m=w_base, wheel_d=wheel_d):
-    res = calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, T_m, P_m, w_base_m, wheel_d)
+    res = calc_gear_ratio_for_gradability(grade_pct=grade_pct, v_incline=v_incline, m=m, A=A,wheel_d=wheel_d, T_m=T_m, w_base_m=w_base_m, P_m=P_m)
     r_wheel = wheel_d / 2.0
 
     # Validate initial acceleration a_0 (slide 20 style) using full motor torque * i_req at v = 0
@@ -191,24 +191,23 @@ def print_gradability_results(grade_pct, v_incline, m, A, T_m=T_rated, P_m=P_rat
     a_0 = (F_trac_0 - F_RL(0.0, m, A)) / m
 
     # Validate required power at steady incline speed v_incline
-    P_incline_req = res["F_TR"] * v_incline
-    power_ok = P_incline_req <= P_m
+    power_ok = res["P_incline_req"] <= P_m
 
     rows = [
-        ("Incline",    "Target grade",            f"{grade_pct:.2f}",          "%"),
-        ("",           "Target incline speed",    f"{v_incline:.2f}",         "m/s"),
-        ("",           "Gravity force F_grade",   f"{res['F_grade']:.1f}",    "N"),
-        ("",           "Total force F_TR",        f"{res['F_TR']:.1f}",       "N"),
-        ("",           "Required torque T_TR",    f"{res['T_TR']:.1f}",       "Nm"),
-        ("Gear Ratio", "Min i (torque limit)",    f"{res['i_min_torque']:.2f}","-"),
-        ("",           "Min i (power limit)",     f"{res['i_min_power']:.2f}", "-"),
-        ("",           "Required min gear i_req", f"{res['i_req']:.2f}",        "-"),
-        ("",           "Base speed at i_min",     f"{res['v_rm_at_i']:.2f}",  "m/s"),
+        ("Incline",    "Target grade",            f"{grade_pct:.2f}",              "%"),
+        ("",           "Target incline speed",    f"{v_incline:.2f}",             "m/s"),
+        ("",           "Gravity force F_grade",   f"{res['F_grade']:.1f}",        "N"),
+        ("",           "Total force F_TR",        f"{res['F_TR']:.1f}",           "N"),
+        ("",           "Required torque T_TR",    f"{res['T_TR']:.1f}",           "Nm"),
+        ("Gear Ratio", "Min i (torque limit)",    f"{res['i_min_torque']:.2f}",   "-"),
+        ("",           "Required min gear i_req", f"{res['i_req']:.2f}",            "-"),
+        ("",           "Base speed at i_min",     f"{res['v_rm_at_i']:.2f}",      "m/s"),
         ("",           "Constant torque at v_inc","YES" if res["in_const_torque"] else "NO", ""),
-        ("Validation", "Initial accel a_0",       f"{a_0:.2f}",                "m/s^2"),
-        ("",           "Power needed on slope",   f"{P_incline_req/1e3:.2f}",  "kW"),
-        ("",           "Meets P_rated limit",     "YES" if power_ok else "NO",  ""),
+        ("Validation", "Initial accel a_0",       f"{a_0:.2f}",                    "m/s^2"),
+        ("",           "Power needed on slope",   f"{res['P_incline_req']/1e3:.2f}","kW"),
+        ("",           "Meets P_rated limit",     "YES" if power_ok else "NO",      ""),
     ]
+
 
     line = "+" + "-" * 13 + "+" + "-" * 26 + "+" + "-" * 16 + "+" + "-" * 6 + "+"
     print(line)
@@ -339,4 +338,4 @@ def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
 plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
 print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A)
 compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
-print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A)
+print_gradability_results(grade_pct=max_incline_req, v_incline=max_incline_speed_req, m=weight_full, A=A)
