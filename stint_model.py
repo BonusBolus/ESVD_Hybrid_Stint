@@ -46,6 +46,17 @@ i_gear = 1 #total gear ratio from motor to wheel
 ### ----------- Stint design ----------- ###
 A = 1.77 #m^2 - official stint frontal area
 
+### ----------- Battery Selection ----------- ###
+
+battery_type = "LiFePO4"  # Battery chemistry
+V_system = 80            # Nominal system voltage [V]
+V_cell = 3.2             # Nominal cell voltage [V]
+e_spec = 100             # Specific energy [Wh/kg]
+p_spec = 200             # Specific power [W/kg]
+
+eta_drive = 0.85         # Total drivetrain efficiency [-]
+DoD = 0.60               # Depth of discharge (20-80% SoC) [-]
+P_aux = 100              # Auxiliary power consumption [W]
 ##########################################################################
 ###                   STANDARD PARAMETERS CALCULATIONS                           ###
 ##########################################################################
@@ -142,6 +153,56 @@ def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_
         "in_const_torque": in_const_torque
         }
     
+### ----------- Battery Calculations ----------- ###
+
+def battery_cruise_power():
+    F_cruise = F_RL(max_v_req, weight_full, A)
+    P_mech = F_cruise * max_v_req
+    P_elec = P_mech / eta_drive + P_aux
+
+    return P_elec
+
+def battery_energy_required():
+    t_drive = max_range_req / max_v_req / 3600
+    E_usable = battery_cruise_power() * t_drive
+    E_nominal = E_usable / DoD
+
+    return E_nominal
+
+### ----------- Battery Mass (Energy) ----------- ###
+
+def battery_mass_energy():
+    m_energy = battery_energy_required() / e_spec
+
+    return m_energy
+
+### ----------- Required Battery Power ----------- ###
+
+def battery_power_required():
+    P_bat = P_rated / eta_drive + P_aux
+
+    return P_bat
+
+### ----------- Battery Mass (Power) ----------- ###
+
+def battery_mass_power():
+    m_power = battery_power_required() / p_spec
+
+    return m_power
+### ----------- Battery Mass Selection ----------- ###
+
+def battery_mass():
+    return max(battery_mass_energy(), battery_mass_power())
+
+### ----------- Selected Battery Capacity ----------- ###
+
+def battery_capacity():
+    return battery_mass() * e_spec
+
+### ----------- Number of Cells in Series ----------- ###
+
+def battery_cells_series():
+    return int(np.ceil(V_system / V_cell))
 
 ##########################################################################
 ###                   Results                                          ###
@@ -339,3 +400,15 @@ plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
 print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A)
 compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
 print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A, T_rated, P_rated, w_base, wheel_d)
+
+### ----------- Battery Results ----------- ###
+
+print("\n--- Battery Results ---")
+print(f"Battery cruise power: {battery_cruise_power():.2f} W")
+print(f"Required battery capacity: {battery_energy_required():.2f} Wh")
+print(f"Required battery power: {battery_power_required():.2f} W")
+print(f"Battery mass (energy): {battery_mass_energy():.2f} kg")
+print(f"Battery mass (power): {battery_mass_power():.2f} kg")
+print(f"Selected battery mass: {battery_mass():.2f} kg")
+print(f"Selected battery capacity: {battery_capacity():.2f} Wh")
+print(f"Cells in series: {battery_cells_series()}")
