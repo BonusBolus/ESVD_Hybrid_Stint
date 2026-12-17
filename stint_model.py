@@ -15,11 +15,12 @@ c_d = 0.9 #drag coefficient
 rho = 1.2 #density of air
 c_rr = 0.015 #rolling resistance coefficient (assumed, check tyres)
 
-### ----------- Stint variables ----------- ###
+### ----------- Stint design variables ----------- ###
 
 weight_empty = 300 #kg
 weight_full = 660 #kg
 wheel_d = 0.4 #m
+A_stint = 1.77 #m^2 - official stint frontal area
 
 ### ----------- Stint Requirements ----------- ###
 
@@ -44,9 +45,6 @@ n_max = 6000 # Motor speed limit [rpm], slide 24 example. Replace with the selec
 
 i_gear = 1 # motor speed / wheel speed (reciprocal of the ratio in slides 19-24)
 
-### ----------- Stint design ----------- ###
-A = 1.77 #m^2 - official stint frontal area
-
 ### ----------- Battery Selection ----------- ###
 
 battery_type = "LiFePO4"  # Battery chemistry
@@ -58,6 +56,7 @@ p_spec = 200             # Specific power [W/kg]
 eta_drive = 0.85         # Total drivetrain efficiency [-]
 DoD = 0.60               # Depth of discharge (20-80% SoC) [-]
 P_aux = 100              # Auxiliary power consumption [W]
+
 ##########################################################################
 ###                   STANDARD PARAMETERS CALCULATIONS                           ###
 ##########################################################################
@@ -98,6 +97,7 @@ def calc_t_f(P_m, v_max, m, v_rm, A):
         t += t_2
 
     return m*t
+
 ### ----------- Min power to reach top speed----------- ###
 def calc_required_power_for_vmax(m, A, v_max, v_rm):
     #Calculate minum power to even be able to reach v_max. F_traction must be bigger than F_RL
@@ -138,7 +138,7 @@ def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_
     v_rm_at_i = (w_base_m * r_wheel) / i_min
     in_const_torque = v_incline <= v_rm_at_i
     
-   # If v_incline exceeds v_rm_at_i, motor is in the correct region,
+    # If v_incline exceeds v_rm_at_i, motor is in the correct region,
     # which does not depend on gear ratio i but the motor power P_m must be >= F_TR * v_incline
     P_incline_req = F_TR * v_incline
     i_req = i_min
@@ -157,7 +157,7 @@ def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_
 ### ----------- Explore Vmax (slides 21-24) ----------- ###
 
 def explore_vmax(P_m=P_rated, T_m=T_rated, i=i_gear, n_max=n_max,
-                 v_max=max_v_req, m=weight_full, A=A, wheel_d=wheel_d):
+                 v_max=max_v_req, m=weight_full, A=A_stint, wheel_d=wheel_d):
     """Evaluate steady level-road speed with the model's ideal torque/power curve.
 
     v_max is the target [m/s]. v_top is limited by road load or motor RPM.
@@ -209,53 +209,55 @@ def explore_vmax(P_m=P_rated, T_m=T_rated, i=i_gear, n_max=n_max,
 
 ### ----------- Battery Calculations ----------- ###
 
-def battery_cruise_power():
-    F_cruise = F_RL(max_v_req, weight_full, A)
-    P_mech = F_cruise * max_v_req
+def battery_cruise_power(v_cruise, m, A, eta_drive, P_aux):
+    # electrical power drawn while cruising at constant v_cruise [W]
+    F_cruise = F_RL(v_cruise, m, A)
+    P_mech = F_cruise * v_cruise
     P_elec = P_mech / eta_drive + P_aux
 
     return P_elec
 
-def battery_energy_required():
-    t_drive = max_range_req / max_v_req / 3600
-    E_usable = battery_cruise_power() * t_drive
+def battery_energy_required(P_elec, range_m, v_cruise, DoD):
+    # nominal battery energy to drive range_m at v_cruise [Wh]
+    t_drive = range_m / v_cruise / 3600
+    E_usable = P_elec * t_drive
     E_nominal = E_usable / DoD
 
     return E_nominal
 
 ### ----------- Battery Mass (Energy) ----------- ###
 
-def battery_mass_energy():
-    m_energy = battery_energy_required() / e_spec
+def battery_mass_energy(E_nominal, e_spec):
+    m_energy = E_nominal / e_spec
 
     return m_energy
 
 ### ----------- Required Battery Power ----------- ###
 
-def battery_power_required():
-    P_bat = P_rated / eta_drive + P_aux
+def battery_power_required(P_m, eta_drive, P_aux):
+    P_bat = P_m / eta_drive + P_aux
 
     return P_bat
 
 ### ----------- Battery Mass (Power) ----------- ###
 
-def battery_mass_power():
-    m_power = battery_power_required() / p_spec
+def battery_mass_power(P_bat, p_spec):
+    m_power = P_bat / p_spec
 
     return m_power
 ### ----------- Battery Mass Selection ----------- ###
 
-def battery_mass():
-    return max(battery_mass_energy(), battery_mass_power())
+def battery_mass(m_energy, m_power):
+    return max(m_energy, m_power)
 
 ### ----------- Selected Battery Capacity ----------- ###
 
-def battery_capacity():
-    return battery_mass() * e_spec
+def battery_capacity(m_bat, e_spec):
+    return m_bat * e_spec
 
 ### ----------- Number of Cells in Series ----------- ###
 
-def battery_cells_series():
+def battery_cells_series(V_system, V_cell):
     return int(np.ceil(V_system / V_cell))
 
 ##########################################################################
@@ -423,7 +425,7 @@ def plot_acceleration(P_m, v_max, m, v_rm, A):
 
 ### ----------- Compare motor combinations ----------- ###
 
-def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
+def compare_motors(P_list, T_list, i_list, m=weight_full, A=A_stint):
     # every combination of power, torque and gear ratio
     combos = [(P, T, i) for P in P_list for T in T_list for i in i_list]
     names, stats = [], []
@@ -500,20 +502,26 @@ if __name__ == "__main__":
     selected = explore_vmax()
     at_limit = explore_vmax(i=selected["i_star"])
     if np.isfinite(selected["t_req"]):
-        plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
-    print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A, t_with_motor=selected["t_req"])
+        plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A_stint)
+    print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A_stint, t_with_motor=selected["t_req"])
     compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
-    print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A, T_rated, P_rated, w_base, wheel_d)
+    print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A_stint, T_rated, P_rated, w_base, wheel_d)
     print_vmax_results(selected, at_limit)
     plot_vmax(selected, at_limit)
 
     ### ----------- Battery Results ----------- ###
     print("\n--- Battery Results ---")
-    print(f"Battery cruise power: {battery_cruise_power():.2f} W")
-    print(f"Required battery capacity: {battery_energy_required():.2f} Wh")
-    print(f"Required battery power: {battery_power_required():.2f} W")
-    print(f"Battery mass (energy): {battery_mass_energy():.2f} kg")
-    print(f"Battery mass (power): {battery_mass_power():.2f} kg")
-    print(f"Selected battery mass: {battery_mass():.2f} kg")
-    print(f"Selected battery capacity: {battery_capacity():.2f} Wh")
-    print(f"Cells in series: {battery_cells_series()}")
+    P_elec = battery_cruise_power(max_v_req, weight_full, A_stint, eta_drive, P_aux)
+    E_nominal = battery_energy_required(P_elec, max_range_req, max_v_req, DoD)
+    P_bat = battery_power_required(P_rated, eta_drive, P_aux)
+    m_energy = battery_mass_energy(E_nominal, e_spec)
+    m_power = battery_mass_power(P_bat, p_spec)
+    m_bat = battery_mass(m_energy, m_power)
+    print(f"Battery cruise power: {P_elec:.2f} W")
+    print(f"Required battery capacity: {E_nominal:.2f} Wh")
+    print(f"Required battery power: {P_bat:.2f} W")
+    print(f"Battery mass (energy): {m_energy:.2f} kg")
+    print(f"Battery mass (power): {m_power:.2f} kg")
+    print(f"Selected battery mass: {m_bat:.2f} kg")
+    print(f"Selected battery capacity: {battery_capacity(m_bat, e_spec):.2f} Wh")
+    print(f"Cells in series: {battery_cells_series(V_system, V_cell)}")
