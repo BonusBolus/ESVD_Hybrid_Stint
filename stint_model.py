@@ -38,10 +38,11 @@ max_incline_speed_req = 1.39 #m/s
 
 P_rated = 5e3 # Max power motor can deliver - W
 T_rated = 300 #Max torque motor can deliver - Nm
+n_max = 6000 # Motor speed limit [rpm], slide 24 example. Replace with the selected motor's limit.
 
 ### ----------- Drivetrain ----------- ###
 
-i_gear = 1 #total gear ratio from motor to wheel
+i_gear = 1 # motor speed / wheel speed (reciprocal of the ratio in slides 19-24)
 
 ### ----------- Stint design ----------- ###
 A = 1.77 #m^2 - official stint frontal area
@@ -153,6 +154,59 @@ def calc_gear_ratio_for_gradability(grade_pct, v_incline, m, A, wheel_d, T_m, w_
         "in_const_torque": in_const_torque
         }
     
+### ----------- Explore Vmax (slides 21-24) ----------- ###
+
+def explore_vmax(P_m=P_rated, T_m=T_rated, i=i_gear, n_max=n_max,
+                 v_max=max_v_req, m=weight_full, A=A, wheel_d=wheel_d):
+    """Evaluate steady level-road speed with the model's ideal torque/power curve.
+
+    v_max is the target [m/s]. v_top is limited by road load or motor RPM.
+    i_star puts the motor at its RPM limit at the target, subject to available power.
+    """
+    if min(P_m, T_m, i, n_max, v_max, m, wheel_d) <= 0 or A < 0:
+        raise ValueError("Motor ratings, ratio, speed, mass and wheel diameter must be positive, area nonnegative")
+
+    r = wheel_d / 2
+    w_max = n_max * 2 * np.pi / 60
+    w_motor = v_max * i / r
+    v_rm = (P_m / T_m) * r / i
+    v_rpm = w_max * r / i
+    i_star = w_max * r / v_max
+
+    F_req = F_RL(v_max, m, A)
+    P_req = F_req * v_max
+    T_req = F_req * r / i
+    T_available = min(T_m, P_m / w_motor) if i <= i_star else 0.0
+
+    # Even without air drag, rolling resistance bounds the speed by P_m / F_roll.
+    F_roll = F_RL(0, m, A)
+    if T_m * i / r <= F_roll:
+        v_load = 0.0
+    else:
+        v_load = brentq(lambda v: P_m / max(v, v_rm) - F_RL(v, m, A),
+                        0, P_m / F_roll + 1)
+
+    # Check the same gear against the climb and acceleration requirements.
+    grade = calc_gear_ratio_for_gradability(max_incline_req, max_incline_speed_req,
+                                           m, A, wheel_d, T_m, P_m / T_m)
+    grade_ok = (i >= grade["i_req"] and P_m >= grade["P_incline_req"]
+                and max_incline_speed_req <= v_rpm)
+    # At force equilibrium the target is approached asymptotically.
+    can_accelerate = i <= i_star and T_m > T_req and P_m > P_req
+    t_req = calc_t_f(P_m, v_max, m, v_rm, A) if can_accelerate else np.inf
+
+    return {
+        "v_target": v_max, "n_max": n_max, "P_m": P_m, "m": m, "A": A,
+        "i": i, "i_star": i_star, "v_rm": v_rm, "v_rpm": v_rpm,
+        "v_load": v_load, "v_top": min(v_load, v_rpm),
+        "F_req": F_req, "P_req": P_req, "T_req": T_req,
+        "w_motor": w_motor, "n_motor": w_motor * 60 / (2 * np.pi),
+        "T_available": T_available, "P_available": T_available * w_motor,
+        "meets_vmax": i <= i_star and T_m >= T_req and P_m >= P_req,
+        "acceleration_ok": t_req <= target_t,
+        "grade_ok": grade_ok, "a_0": (T_m * i / r - F_roll) / m, "t_req": t_req,
+    }
+
 ### ----------- Battery Calculations ----------- ###
 
 def battery_cruise_power():
@@ -209,10 +263,11 @@ def battery_cells_series():
 ##########################################################################
 
 ### ----------- Results table ----------- ###
-def print_results(P_m, v_max, t_target, m, v_rm, A):
+def print_results(P_m, v_max, t_target, m, v_rm, A, *, t_with_motor=None):
     P_min = calc_required_power_for_vmax(m, A, v_max, v_rm)
     P_req = calc_power_for_acceleration(v_max, t_target, m, v_rm, A)
-    t_with_motor = calc_t_f(P_m, v_max, m, v_rm, A)
+    if t_with_motor is None:
+        t_with_motor = calc_t_f(P_m, v_max, m, v_rm, A)
     ok = t_with_motor <= t_target
 
     rows = [
@@ -280,6 +335,51 @@ def print_gradability_results(grade_pct, v_incline, m, A, T_m, P_m, w_base_m, wh
         print(f"| {group:<11} | {name:<24} | {value:>14} | {unit:<4} |")
     print(line)
 
+### ----------- Explore Vmax results ----------- ###
+
+def print_vmax_results(selected, at_limit):
+    v_target = selected["v_target"]
+    print(f"\n--- Explore Vmax at {v_target:g} m/s ({v_target * 3.6:.1f} km/h) ---")
+    print(f"Road load: {selected['F_req']:.1f} N, required power: {selected['P_req']/1e3:.3f} kW")
+    print(f"Motor limit: {selected['n_max']:g} rpm. i* is the largest reduction allowed by RPM at the target.")
+    print(f"{'Quantity':<28} {'Selected':>12} {'At i*':>12}")
+    rows = [
+        ("Gear ratio", "i"), ("Motor speed [rad/s]", "w_motor"),
+        ("Motor speed [rpm]", "n_motor"), ("Required torque [Nm]", "T_req"),
+        ("Available torque [Nm]", "T_available"), ("Available power [W]", "P_available"),
+        ("Road-load limit [m/s]", "v_load"), ("RPM limit [m/s]", "v_rpm"),
+        ("Top speed [m/s]", "v_top"), ("Initial accel. [m/s^2]", "a_0"),
+        ("Time to target [s]", "t_req"),
+    ]
+    for label, key in rows:
+        print(f"{label:<28} {selected[key]:>12.2f} {at_limit[key]:>12.2f}")
+    for label, key in [("Sustains target speed", "meets_vmax"), ("Meets grade requirement", "grade_ok"),
+                       (f"Reaches target in {target_t:g} s", "acceleration_ok")]:
+        print(f"{label:<28} {'YES' if selected[key] else 'NO':>12} {'YES' if at_limit[key] else 'NO':>12}")
+
+
+def plot_vmax(selected, at_limit):
+    # Compare the traction curves up to each motor speed limit.
+    fig, ax = plt.subplots(figsize=(10, 6))
+    v_target = selected["v_target"]
+    v_end = 1.1 * max(v_target, selected["v_top"], at_limit["v_top"])
+    v = np.linspace(0, v_end, 400)
+    ax.plot(v, F_RL(v, selected["m"], selected["A"]), color="black", label="Road load")
+    for res, style in [(selected, "-"), (at_limit, "--")]:
+        speeds = np.linspace(0, min(v_end, res["v_rpm"]), 400)
+        force = res["P_m"] / np.maximum(speeds, res["v_rm"])
+        line, = ax.plot(speeds, force, style, lw=2,
+                        label=f"i = {res['i']:.2f}, top speed = {res['v_top']:.2f} m/s")
+        if res["v_top"] > 0:
+            ax.plot(res["v_top"], F_RL(res["v_top"], res["m"], res["A"]), "o", color=line.get_color())
+    ax.axvline(v_target, color="gray", ls=":", label=f"Target = {v_target:g} m/s")
+    ax.set(xlim=(0, v_end), yscale="log", xlabel="Vehicle speed [m/s]", ylabel="Force [N]",
+           title="Available traction and road load")
+    ax.legend()
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    plt.show()
+
 ### ----------- Plot: v(t) and a(t) ----------- ###
 
 def plot_acceleration(P_m, v_max, m, v_rm, A):
@@ -331,21 +431,21 @@ def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
     ax.set_prop_cycle(color=plt.cm.tab20.colors)  # default cycle repeats after 10 lines
 
     for P, T, i in combos:
-        v_rm_c = (P / T * wheel_d / 2) / i
+        res = explore_vmax(P, T, i, m=m, A=A)
+        v_rm_c = res["v_rm"]
         F_trac = lambda v: P / np.maximum(v, v_rm_c)  # max force at standstill, then P/v
         if F_trac(0) <= F_RL(0, m, A):
             print(f"skipped P={P/1e3:.1f} kW, T={T} Nm, i={i}: cannot overcome rolling resistance")
             continue
-        # top speed: traction force equals road load (no motor rpm limit in this model)
-        v_top = brentq(lambda v: F_trac(v) - F_RL(v, m, A), 1e-6, 100)
-        t_req = calc_t_f(P, max_v_req, m, v_rm_c, A) if v_top > max_v_req else np.inf
-        a_max = (F_trac(0) - F_RL(0, m, A)) / m
+        v_top = res["v_top"]
+        t_req = res["t_req"]
+        a_max = res["a_0"]
         # steepest climb at the incline speed requirement: spare force lifts the vehicle
         sin_th = min((F_trac(max_incline_speed_req) - F_RL(max_incline_speed_req, m, A)) / (m * g), 1)
-        grade = 100 * np.tan(np.arcsin(sin_th))
+        grade = 100 * np.tan(np.arcsin(sin_th)) if max_incline_speed_req <= res["v_rpm"] else 0
 
-        # speed curve up to 99% of top speed (time to v_top itself is infinite)
-        v = np.linspace(0, 0.99 * v_top, 200)
+        # Stop just short of force equilibrium, or at the RPM limit.
+        v = np.linspace(0, min(0.99 * res["v_load"], res["v_rpm"]), 200)
         t = np.array([calc_t_f(P, vi, m, v_rm_c, A) for vi in v])
         name = f"{P/1e3:g} kW / {T:g} Nm / i={i:g}"
         ax.plot(t, v, lw=2, label=name)
@@ -396,19 +496,24 @@ def compare_motors(P_list, T_list, i_list, m=weight_full, A=A):
     fig_p.tight_layout()
     plt.show()
 
-plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
-print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A)
-compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
-print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A, T_rated, P_rated, w_base, wheel_d)
+if __name__ == "__main__":
+    selected = explore_vmax()
+    at_limit = explore_vmax(i=selected["i_star"])
+    if np.isfinite(selected["t_req"]):
+        plot_acceleration(P_rated, max_v_req, weight_full, v_rm, A)
+    print_results(P_rated, max_v_req, target_t, weight_full, v_rm, A, t_with_motor=selected["t_req"])
+    compare_motors([3e3, 5e3, 7e3], [150, 300], [1, 2])
+    print_gradability_results(max_incline_req, max_incline_speed_req, weight_full, A, T_rated, P_rated, w_base, wheel_d)
+    print_vmax_results(selected, at_limit)
+    plot_vmax(selected, at_limit)
 
-### ----------- Battery Results ----------- ###
-
-print("\n--- Battery Results ---")
-print(f"Battery cruise power: {battery_cruise_power():.2f} W")
-print(f"Required battery capacity: {battery_energy_required():.2f} Wh")
-print(f"Required battery power: {battery_power_required():.2f} W")
-print(f"Battery mass (energy): {battery_mass_energy():.2f} kg")
-print(f"Battery mass (power): {battery_mass_power():.2f} kg")
-print(f"Selected battery mass: {battery_mass():.2f} kg")
-print(f"Selected battery capacity: {battery_capacity():.2f} Wh")
-print(f"Cells in series: {battery_cells_series()}")
+    ### ----------- Battery Results ----------- ###
+    print("\n--- Battery Results ---")
+    print(f"Battery cruise power: {battery_cruise_power():.2f} W")
+    print(f"Required battery capacity: {battery_energy_required():.2f} Wh")
+    print(f"Required battery power: {battery_power_required():.2f} W")
+    print(f"Battery mass (energy): {battery_mass_energy():.2f} kg")
+    print(f"Battery mass (power): {battery_mass_power():.2f} kg")
+    print(f"Selected battery mass: {battery_mass():.2f} kg")
+    print(f"Selected battery capacity: {battery_capacity():.2f} Wh")
+    print(f"Cells in series: {battery_cells_series()}")
